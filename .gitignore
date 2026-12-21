@@ -1,4 +1,4 @@
-/build*/
+build*/
 __pycache__/
 *.py[cod]
 *.exe
@@ -7,3 +7,13 @@ __pycache__/
 Result_TFG.dat
 Result_TFM.dat
 verification_components.csv
+.lake/
+ResultG.dat
+ResultM.dat
+GravityForwardResults.dat
+MagneticForwardResults.dat
+/TSP-MMSI/Work*Integration*
+/TSP-MMSI/MSI?.ForPar
+*.aux
+*.out
+*.log

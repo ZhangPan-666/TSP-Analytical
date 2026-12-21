@@ -26,6 +26,7 @@ elif [[ "$PROFILE" == intel-llvm ]] && ! command -v mpiicpx >/dev/null 2>&1; the
 fi
 
 export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+export TSP_MMSI_METHOD=${TSP_MMSI_METHOD:-classic}
 export TSP_MMSI_NEAR_DEGREES=${TSP_MMSI_NEAR_DEGREES:-1}
 ulimit -s unlimited
 
@@ -37,7 +38,6 @@ case "$WORK_SELECTION" in
     *) echo 'WORK_SELECTION must be 1, 2, 3 or 4' >&2; exit 2 ;;
 esac
 [[ -s "$PARAMETER_FILE" ]] || { echo "Missing input: $PARAMETER_FILE" >&2; exit 3; }
-make clean
 make PROFILE="$PROFILE" "$EXE"
 [[ -x "./$EXE" ]] || { echo "Missing executable: $EXE" >&2; exit 4; }
 printf '\n%s +------------------------------------------------------------------\n%s | JOB ALLOCATION\n' "$LABEL" "$LABEL"
@@ -58,11 +58,15 @@ start=$SECONDS
 status=0
 mpirun -np "$SLURM_NTASKS" "./$EXE" || status=$?
 elapsed=$((SECONDS-start))
-if ((status)); then
+if ((status!=0 && status!=2)); then
     printf 'Error: %s exited with status %s after %s seconds.\n' "$EXE" "$status" "$elapsed" >&2
     exit "$status"
 fi
 [[ -s "$RESULT_FILE" ]] || { echo "Missing result: $RESULT_FILE" >&2; exit 5; }
+if ((status==2)); then
+    printf '%s | Saved %s in %ss. Check the quadrature status in stdout.\n' "$LABEL" "$RESULT_FILE" "$elapsed" >&2
+    exit 2
+fi
 printf '%s +------------------------------------------------------------------\n%s | JOB COMPLETED\n' "$LABEL" "$LABEL"
 printf '%s | %-18s : %s\n' \
     "$LABEL" "Task" "$DESCRIPTION" \

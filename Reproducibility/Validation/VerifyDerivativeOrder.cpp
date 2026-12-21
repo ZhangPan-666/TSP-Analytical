@@ -1,4 +1,3 @@
-// Build with -I..; absolute/relative targets remain 1e-16.
 #ifndef TSP_ORDER_HEADER
 #define TSP_ORDER_HEADER "_TSPMMSI.h"
 #endif

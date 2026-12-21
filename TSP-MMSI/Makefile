@@ -26,7 +26,8 @@ PROGRAMS := Work1_MassShellIntegration Work1_MagnetizationShellIntegration \
  Work1_MassShellIntegrationMPI Work1_MagnetizationShellIntegrationMPI \
  Work2_MassShellIntegrationVzMPI Work2_MagnetizationShellIntegrationVectorMPI
 
-HEADERS := _TSPMMSI.h
+VPATH := C++ MPI
+HEADERS := C++/_TSPMMSI.h ../TSP/C++/_TSP_core.h ../TSP/C++/_TSP_runtime.h
 MPI_PROGRAMS := $(filter %MPI,$(PROGRAMS))
 OMP_PROGRAMS := $(filter %OpenMP,$(PROGRAMS))
 SERIAL_PROGRAMS := $(filter-out $(MPI_PROGRAMS) $(OMP_PROGRAMS),$(PROGRAMS))
@@ -42,7 +43,7 @@ $(MPI_PROGRAMS): DRIVER = $(MPICXX)
 $(OMP_PROGRAMS): MODEFLAGS = $(OMPFLAG)
 
 $(PROGRAMS): %: %.cpp $(HEADERS) Makefile
-	$(DRIVER) -I. $(CPPFLAGS) $(CXXFLAGS) -std=c++17 $(FPFLAGS) $(MODEFLAGS) "$<" -pthread -o "$@" $(LDFLAGS)
+	$(DRIVER) -IC++ $(CPPFLAGS) $(CXXFLAGS) -std=c++17 $(FPFLAGS) $(MODEFLAGS) "$<" -pthread -o "$@" $(LDFLAGS)
 
 clean:
 	rm -f $(PROGRAMS)

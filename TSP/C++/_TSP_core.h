@@ -1379,7 +1379,7 @@ inline void append_expn(std::string &str, int expn) {
 
 extern "C" {
 
-inline void fpu_fix_start(unsigned int *old_cw) {
+inline void fpu_fix_start([[maybe_unused]] unsigned int *old_cw) {
 #ifdef X86
 #ifdef _WIN32
 #ifdef __BORLANDC__
@@ -1412,7 +1412,7 @@ inline void fpu_fix_start(unsigned int *old_cw) {
 #endif
 }
 
-inline void fpu_fix_end(unsigned int *old_cw) {
+inline void fpu_fix_end([[maybe_unused]] unsigned int *old_cw) {
 #ifdef X86
 #ifdef _WIN32
 
@@ -2601,12 +2601,9 @@ inline string dd_real::to_string(int precision, int width, ios_base::fmtflags fm
     	// if this ratio is large, then we've got problems
     	if( fabs( from_string / this->x[0] ) > 3.0 ){
 
-    		int point_position;
-    		char temp;
-
     		// loop on the string, find the point, move it up one
     		// don't act on the first character
-    		for(i=1; i < s.length(); i++){
+            for(std::size_t i=1; i < s.length(); i++){
     			if(s[i] == '.'){
     				s[i] = s[i-1] ;
     				s[i-1] = '.' ;
@@ -3256,37 +3253,71 @@ inline J RD(J x, J y, J z) {
     }
     throw std::runtime_error("RD duplication failed");
 }
-inline J RJ(J x, J y, J z, J p) {
-    if(const int e=carlson_binary_scale(std::max({std::abs(x.value()),std::abs(y.value()),std::abs(z.value()),std::abs(p.value())})))
-        return jet_binary_scale(RJ(jet_binary_scale(x,-e),jet_binary_scale(y,-e),jet_binary_scale(z,-e),jet_binary_scale(p,-e)),-3*e/2);
-    const double tolerance = std::min({carlson_jet_tolerance(x),
-        carlson_jet_tolerance(y), carlson_jet_tolerance(z), carlson_jet_tolerance(p)});
-    J sum;
+template <std::size_t N>
+inline std::array<J, N> RJGroup(J x, J y, J z, std::array<J, N> ps) {
+    auto scale = [&](const J& p) {
+        return carlson_binary_scale(
+            std::max({std::abs(x.value()), std::abs(y.value()), std::abs(z.value()), std::abs(p.value())}));
+    };
+    const int e = scale(ps[0]);
+    if constexpr (N == 2) {
+        if (e != scale(ps[1])) return {RJGroup<1>(x, y, z, {ps[0]})[0], RJGroup<1>(x, y, z, {ps[1]})[0]};
+    }
+    if (e) {
+        x = jet_binary_scale(x, -e);
+        y = jet_binary_scale(y, -e);
+        z = jet_binary_scale(z, -e);
+        for (auto& p : ps) p = jet_binary_scale(p, -e);
+    }
+    const double shared = std::min({carlson_jet_tolerance(x), carlson_jet_tolerance(y), carlson_jet_tolerance(z)});
+    std::array<double, N> tol;
+    for (std::size_t j = 0; j < N; ++j) tol[j] = std::min(shared, carlson_jet_tolerance(ps[j]));
+    std::array<J, N> sum{}, result;
+    std::array<bool, N> done{};
     double fac = 1;
-    for (int i = 0; i < 80; ++i) {
-        J a = (x + y + z + 2 * p) / 5, dx = (a - x) / a, dy = (a - y) / a, dz = (a - z) / a, dp = (a - p) / a;
-        if (std::max({std::abs(dx.value()), std::abs(dy.value()), std::abs(dz.value()),
-                      std::abs(dp.value())}) < tolerance) {
-            J ea = dx * (dy + dz) + dy * dz, eb = dx * dy * dz, ec = dp * dp, ed = ea - 3 * ec,
-              ee = eb + 2 * dp * (ea - ec);
-            return 3 * sum + fac *
-                                 (1 + ed * (-Real(3) / 14 + ed * (Real(9) / 88) - ee * (Real(9) / 52)) +
-                                  eb * (Real(1) / 6 + dp * (-Real(3) / 11 + dp * (Real(3) / 26))) +
-                                  dp * ea * (Real(1) / 3 - dp * (Real(3) / 22)) - dp * ec / 3) /
-                                 (a * sqrt(a));
-        }
-        J sx = sqrt(x), sy = sqrt(y), sz = sqrt(z), l = sx * (sy + sz) + sy * sz,
-          al = p * (sx + sy + sz) + sx * sy * sz, be = p * (p + l) * (p + l);
-        const J root_be=sqrt(p)*(p+l),rc_lambda=2*al*root_be+be;
-        sum += fac * RC((al*al+rc_lambda)/4,(be+rc_lambda)/4);
-        fac *= 0.25;
+    for (int i = 0; i < 80; i++) {
+        const J xyz = x + y + z;
+        for (std::size_t j = 0; j < N; j++)
+            if (!done[j]) {
+                const J& p = ps[j];
+                const Real av = (xyz.a[0] + 2 * p.a[0]) / 5, ia = 1 / av;
+                auto dev = [&](const J& u) { return std::abs(static_cast<double>((av - u.a[0]) * ia)); };
+                if (std::max({dev(x), dev(y), dev(z), dev(p)}) > 2 * tol[j]) continue;
+                J a = (xyz + 2 * p) / 5, dx = (a - x) / a, dy = (a - y) / a, dz = (a - z) / a, dp = (a - p) / a;
+                if (std::max({std::abs(dx.value()), std::abs(dy.value()), std::abs(dz.value()),
+                              std::abs(dp.value())}) < tol[j]) {
+                    J ea = dx * (dy + dz) + dy * dz, eb = dx * dy * dz, ec = dp * dp, ed = ea - 3 * ec,
+                      ee = eb + 2 * dp * (ea - ec);
+                    result[j] =
+                        3 * sum[j] + fac *
+                                         (1 + ed * (-Real(3) / 14 + ed * (Real(9) / 88) - ee * (Real(9) / 52)) +
+                                          eb * (Real(1) / 6 + dp * (-Real(3) / 11 + dp * (Real(3) / 26))) +
+                                          dp * ea * (Real(1) / 3 - dp * (Real(3) / 22)) - dp * ec / 3) /
+                                         (a * sqrt(a));
+                    if (e) result[j] = jet_binary_scale(result[j], -3 * e / 2);
+                    done[j] = true;
+                }
+            }
+        if (std::all_of(done.begin(), done.end(), [](bool v) { return v; })) return result;
+        const J sx = sqrt(x), sy = sqrt(y), sz = sqrt(z), l = sx * (sy + sz) + sy * sz, ss = sx + sy + sz,
+                prod = sx * sy * sz;
+        for (std::size_t j = 0; j < N; j++)
+            if (!done[j]) {
+                J& p = ps[j];
+                const J al = p * ss + prod, be = p * (p + l) * (p + l), root_be = sqrt(p) * (p + l),
+                        rc_lambda = 2 * al * root_be + be;
+                sum[j] += fac * RC((al * al + rc_lambda) / 4, (be + rc_lambda) / 4);
+                p = (p + l) / 4;
+            }
+        fac *= .25;
         x = (x + l) / 4;
         y = (y + l) / 4;
         z = (z + l) / 4;
-        p = (p + l) / 4;
     }
     throw std::runtime_error("RJ duplication failed");
 }
+
+inline J RJ(const J& x, const J& y, const J& z, const J& p) { return RJGroup<1>(x, y, z, {p})[0]; }
 }
 
 namespace tsp_native_math {
@@ -3624,7 +3655,9 @@ inline J solid_harmonic_series(const Geometry&g,const Real&a,const std::array<J,
     std::array<J,K/2+1> powers;powers[0]=J(1);
     for(int j=1;j<=K/2;++j)powers[j]=powers[j-1]*q2;
     const Real area=solid_angle(g);
-    J total=area*(inner?(1-a*a)/2:(1-a*a*a)/3);
+    const Real thickness=1-a;
+    Real gap=inner?Real(0):thickness*(1+a+a*a);
+    J total=area*(inner?thickness*(1+a)/2:gap/3);
     const int last=inner&&p[0].a[0]==0&&p[1].a[0]==0&&p[2].a[0]==0?3:K;
     Real leading=1;
     for(int l=1;l<=last;++l) {
@@ -3638,10 +3671,12 @@ inline J solid_harmonic_series(const Geometry&g,const Real&a,const std::array<J,
             coefficient*=-Real((l-2*j)*(l-2*j-1))/Real(2*(j+1)*(2*l-2*j-1));
         }
         Real weight;
-        if(!inner)weight=(1-tsp_native_math::pow(a,l+3))/(l+3);
-        else if(l==1)weight=a*(1-a);
-        else if(l==2)weight=-a*a*tsp_native_math::log(a);
-        else weight=a*a*(1-tsp_native_math::pow(a,l-2))/(l-2);
+        if(inner&&l==1)weight=a*thickness;
+        else if(inner&&l==2)weight=-a*a*(a>.5?tsp_native_math::log1p(-thickness):tsp_native_math::log(a));
+        else {
+            gap=thickness+a*gap;
+            weight=inner?a*a*gap/(l-2):gap/(l+3);
+        }
         total+=weight*moment/(l*(l+1));
     }
     return total/radius;
@@ -3684,57 +3719,87 @@ inline EllipticValues EvaluateElliptic(const J&u,const J&m,const J&nu) {
     if(periods) {auto c=elliptic(v,true);out.F+=2*periods*c.F;out.E+=2*periods*c.E;out.P+=2*periods*c.P;}
     return out;
 }
-inline J RegularEdge(const Real&a,const J&phi,const J&h,const J&k,const J&R) {
-    const J k2=k*k;
-    const J one_minus_h=h.a[0]>=0?k2/(1+h):1-h;
-    const J one_plus_h=h.a[0]>=0?1+h:k2/(1-h);
-    const J sh=tsp_math::sin(phi/2),ch=tsp_math::cos(phi/2),ss=sh*sh,cc=ch*ch;
-    const J c=h*(cc-ss),sn=2*sh*ch,distance=one_minus_h*cc+one_plus_h*ss;
-    const J root_minus=h.a[0]>=0?k/tsp_math::sqrt(1+h):tsp_math::sqrt(1-h);
-    const J root_plus=h.a[0]>=0?tsp_math::sqrt(1+h):k/tsp_math::sqrt(1-h);
-    auto separation=[&](const Real&s) {
-        const J scale=tsp_math::sqrt(2*s*R);
-        return tsp_math::hypot(R-s,scale*root_minus*ch,scale*root_plus*sh);
+inline J RegularEdge(const Real& a, const J& hi, const J& lo, const J& h, const J& k, const J& R) {
+    const J k2 = k * k, R2 = R * R, R3 = tsp_math::pow(R, 3);
+    const J one_minus_h = h.a[0] >= 0 ? k2 / (1 + h) : 1 - h;
+    const J one_plus_h = h.a[0] >= 0 ? 1 + h : k2 / (1 - h);
+    const J root = tsp_math::sqrt(h.a[0] >= 0 ? 1 + h : 1 - h);
+    const J root_minus = h.a[0] >= 0 ? k / root : root;
+    const J root_plus = h.a[0] >= 0 ? root : k / root;
+    struct Radial {
+        Real s;
+        J z, t, d, m, complement2, A, B, Cp, Cm, ab, minus, plus, d3;
     };
-    const J D1=separation(a),D2=separation(Real(1));
-    J logarithm;
-    if(c.a[0]<0||R.a[0]<a)logarithm=tsp_math::log((1-R*c+D2)/(a-R*c+D1));
-    else if(R.a[0]>=1)logarithm=tsp_math::log((D1+R*c-a)/(D2+R*c-1));
-    else logarithm=tsp_math::log(1-R*c+D2)-tsp_math::log(R*R*distance*(1+c)/(D1+R*c-a));
-    J out=k*tsp_math::pow(R,3)*h*sn*logarithm/2;
-    auto endpoint=[&](const Real&s,const J&D) {
-        const J z=s-R,t=s+R,d=tsp_math::hypot(z,tsp_math::sqrt(2*s*R)*root_minus),m=-4*s*R*h/(d*d);
-        const J complement2=(z*z+2*s*R*one_plus_h)/(t*t);
-        const J A=z*(z*z*(2*s+R)-3*tsp_math::pow(R,3)*k2)/12;
-        const J B=t*(t*t*(2*s-R)+3*tsp_math::pow(R,3)*k2)/12;
-        const J root_c=tsp_math::abs(ch),root_y=D/d,y=root_y*root_y;
-        const J lambda=root_c*(root_y+1)+root_y;
-        const J xx=(cc+lambda)/4,yy=(y+lambda)/4,zz=(1+lambda)/4;
-        auto remainder=[&](const J&p,const J&root_p) {
-            const J al=p*(root_c+root_y+1)+root_c*root_y,root_be=root_p*(p+lambda),be=root_be*root_be;
-            const J rc_lambda=2*al*root_be+be;
-            return sh*ss*(tsp_math::RC((al*al+rc_lambda)/4,(be+rc_lambda)/4)
-                +tsp_math::RJ(xx,yy,zz,(p+lambda)/4)/12);
+    auto prepare = [&](const Real& s) {
+        const J z = s - R, t = s + R, scale = tsp_math::sqrt(2 * s * R), minus = scale * root_minus,
+                plus = scale * root_plus;
+        const J d = tsp_math::hypot(z, minus), m = -4 * s * R * h / (d * d);
+        const J complement2 = (z * z + 2 * s * R * one_plus_h) / (t * t);
+        const J pa = z * z * (2 * s + R) - 3 * R3 * k2, pb = t * t * (2 * s - R) + 3 * R3 * k2;
+        return Radial{s,
+                      z,
+                      t,
+                      d,
+                      m,
+                      complement2,
+                      z * pa / 12,
+                      t * pb / 12,
+                      (z.a[0] >= 0 ? 1 : -1) * pa / 6,
+                      pb / 6,
+                      tsp_math::abs(z),
+                      minus,
+                      plus,
+                      tsp_math::pow(d, 3)};
+    };
+    const auto left = prepare(a), right = prepare(1);
+    auto evaluate = [&](const J& phi) {
+        const J sh = tsp_math::sin(phi / 2), ch = tsp_math::cos(phi / 2), ss = sh * sh, cc = ch * ch;
+        const J c = h * (cc - ss), sn = 2 * sh * ch, distance = one_minus_h * cc + one_plus_h * ss;
+        const J D1 = tsp_math::hypot(R - a, left.minus * ch, left.plus * sh);
+        const J D2 = tsp_math::hypot(R - Real(1), right.minus * ch, right.plus * sh);
+        J logarithm;
+        if (c.a[0] < 0 || R.a[0] < a)
+            logarithm = tsp_math::log((1 - R * c + D2) / (a - R * c + D1));
+        else if (R.a[0] >= 1)
+            logarithm = tsp_math::log((D1 + R * c - a) / (D2 + R * c - 1));
+        else
+            logarithm = tsp_math::log(1 - R * c + D2) - tsp_math::log(R2 * distance * (1 + c) / (D1 + R * c - a));
+        const J out = k * R3 * h * sn * logarithm / 2;
+        auto endpoint = [&](const Radial& data, const J& D) {
+            const Real& s = data.s;
+            const J &z = data.z, &t = data.t, &d = data.d, &m = data.m, &complement2 = data.complement2,
+                    &ab = data.ab;
+            const J root_c = tsp_math::abs(ch), root_y = D / d, y = root_y * root_y;
+            const J lambda = root_c * (root_y + 1) + root_y;
+            const J xx = (cc + lambda) / 4, yy = (y + lambda) / 4, zz = (1 + lambda) / 4;
+            const J p1 = cc + ss * z * z / (d * d), p2 = cc + ss * complement2;
+            const auto rj = tsp_math::RJGroup<2>(xx, yy, zz, {(p1 + lambda) / 4, (p2 + lambda) / 4});
+            auto remainder = [&](const J& p, const J& root_p, const J& j) {
+                const J al = p * (root_c + root_y + 1) + root_c * root_y, root_be = root_p * (p + lambda),
+                        be = root_be * root_be;
+                const J rc_lambda = 2 * al * root_be + be;
+                return sh * ss * (tsp_math::RC((al * al + rc_lambda) / 4, (be + rc_lambda) / 4) + j / 12);
+            };
+            const J S1 = remainder(p1, tsp_math::hypot(ch, z * sh / d), rj[0]);
+            const J S2 = remainder(p2, tsp_math::hypot(ch, z * sh / t, data.plus * sh / t), rj[1]);
+            EllipticValues fe;
+            if (m.a[0] > 0 || m.a[0] < Real("-1e10")) {
+                fe.F = sh * tsp_math::RF(xx, yy, zz);
+                fe.E = fe.F - m * sh * ss * (1 / (1 + lambda) + tsp_math::RD(xx, yy, zz) / 12);
+            } else
+                fe = EvaluateElliptic(phi / 2, m, J(0));
+            const J dp = tsp_math::atan2(-s * R * k * sn, ab * (D + ab) + 2 * s * R * one_minus_h * cc);
+            const J dm = tsp_math::atan2(-s * R * k * sn, D * (t + D) + 2 * s * R * one_plus_h * cc);
+            return k * (R2 * d * fe.E / 2 - R2 * (3 * R * R + s * s) * fe.F / (6 * d) -
+                        4 * data.A * s * R * S1 / data.d3 +
+                        4 * data.B * s * R * (fe.F - complement2 * S2) / (t * t * d)) +
+                   data.Cp * dp + data.Cm * dm;
         };
-        const J p1=cc+ss*z*z/(d*d),p2=cc+ss*complement2;
-        const J S1=remainder(p1,tsp_math::hypot(ch,z*sh/d));
-        const J S2=remainder(p2,tsp_math::hypot(ch,z*sh/t,tsp_math::sqrt(2*s*R)*root_plus*sh/t));
-        EllipticValues fe;
-        if(m.a[0]>0||m.a[0]<Real("-1e10")) {
-            fe.F=sh*tsp_math::RF(xx,yy,zz);
-            fe.E=fe.F-m*sh*ss*(1/(1+lambda)+tsp_math::RD(xx,yy,zz)/12);
-        } else fe=EvaluateElliptic(phi/2,m,J(0));
-        const J ab=tsp_math::abs(z);
-        const J dp=tsp_math::atan2(-s*R*k*sn,ab*(D+ab)+2*s*R*one_minus_h*cc);
-        const J dm=tsp_math::atan2(-s*R*k*sn,D*(t+D)+2*s*R*one_plus_h*cc);
-        const J Cp=(z.a[0]>=0?1:-1)*(z*z*(2*s+R)-3*tsp_math::pow(R,3)*k2)/6;
-        const J Cm=(t*t*(2*s-R)+3*tsp_math::pow(R,3)*k2)/6;
-        return k*(R*R*d*fe.E/2-R*R*(3*R*R+s*s)*fe.F/(6*d)
-                  -4*A*s*R*S1/tsp_math::pow(d,3)+4*B*s*R*(fe.F-complement2*S2)/(t*t*d))+Cp*dp+Cm*dm;
+        return out + endpoint(right, D2) - endpoint(left, D1);
     };
-    return out+endpoint(1,D2)-endpoint(a,D1);
+    return evaluate(hi) - evaluate(lo);
 }
-inline J SmallProjectionEdge(const Edge&e,const Real&a,const J&R,const J&xi,const J&eta,const J&k,const J&jp,const J&jm) {
+inline J SmallProjectionEdge(const Edge&e,const Real&a,const J&R,const J&xi,const J&eta,const J&k,const J&poleMean,const J&poleHalfDiff) {
     constexpr int K=20;
     const auto moments=edge_moments<K>(xi,eta,e.gamma);
     auto primitive=[&](const Real&s) {
@@ -3756,7 +3821,7 @@ inline J SmallProjectionEdge(const Edge&e,const Real&a,const J&R,const J&xi,cons
     std::array<J,K+1> kernel;J total;
     for(int j=0;j<=K;++j) {
         kernel[j]=upper[j]-lower[j]+(j>=2?kernel[j-2]:J(0));
-        total+=(kernel[j]-(jp+(j%2?-jm:jm))/2)*moments[j];
+        total+=(kernel[j]-(j%2?-poleHalfDiff:poleMean))*moments[j];
     }
     return k*total;
 }
@@ -3766,18 +3831,25 @@ inline std::array<Real,20> tensor_derivatives(const J&value) {
     for(int i=0;i<20;++i)if(tsp_math::jet_active(i)){const auto e=tsp_math::ex[i];out[i]=value.a[i]*(factorial(e.x)*factorial(e.y)*factorial(e.z));}return out;
 }
 struct EllipticKernel {
-    Real r1;J R,inverseR,jp,jm;std::array<J,3>n;int sign_change;
+    Real r1;J R,inverseR,poleMean,poleHalfDiff;std::array<J,3>n;bool crosses;
     EllipticKernel(const Real&a,const RV&p):r1(a) {
         std::array<J,3>x;for(int i=0;i<3;++i)x[i]=J::variable(p[i],i);
         R=tsp_math::sqrt(x[0]*x[0]+x[1]*x[1]+x[2]*x[2]);inverseR=tsp_math::inverse(R);
         for(int i=0;i<3;++i)n[i]=x[i]*inverseR;
-        auto pole=[&](const Real&s){const J z=s-R;const int sign=z.a[0]>=0?1:-1;return sign*(tsp_math::pow(z,3)/3+R*z*z/2);};
-        jp=pole(Real(1))-pole(r1);jm=R*(1-r1*r1)/2+(1-r1*r1*r1)/3;
-        sign_change=(R.a[0]<=1?1:-1)-(R.a[0]<=r1?1:-1);
+        const Real thickness=1-a;
+        poleMean=thickness*(1+a+a*a)/3;
+        poleHalfDiff=R*(thickness*(1+a)/2);
+        crosses=R.a[0]>a&&R.a[0]<=1;
+        if(R.a[0]>1)std::swap(poleMean,poleHalfDiff);
+        else if(crosses) {
+            const J h=R-a,correction=h*h*(R+2*a)/6;
+            poleMean+=correction;
+            poleHalfDiff-=correction;
+        }
     }
     void AddEdge(J&total,const Edge&e)const {
         const J k=jdot(e.N,n),xi=jdot(e.a,n),eta=jdot(e.b,n);
-        if(std::hypot(xi.value(),eta.value())<.01){total+=SmallProjectionEdge(e,r1,R,xi,eta,k,jp,jm);return;}
+        if(std::hypot(xi.value(),eta.value())<.01){total+=SmallProjectionEdge(e,r1,R,xi,eta,k,poleMean,poleHalfDiff);return;}
         int phase=(xi*tsp_native_math::cos(e.gamma/2)+eta*tsp_native_math::sin(e.gamma/2)).a[0]>=0?1:-1;
         Real projection=tsp_native_math::atan2(eta.a[0],xi.a[0]);
         if(projection<0)projection+=2*tsp_math::PI;
@@ -3787,13 +3859,13 @@ struct EllipticKernel {
         J delta=tsp_math::atan2(phase*eta,phase*xi);
         delta+=2*tsp_math::PI*std::round((static_cast<double>(e.gamma)/2-delta.value())/(2*PI));
         const J lo=-delta,hi=J(e.gamma)-delta;
-        total+=RegularEdge(r1,hi,h,k,R)-RegularEdge(r1,lo,h,k,R);
-        if(sign_change) {
+        total+=RegularEdge(r1,hi,lo,h,k,R);
+        if(crosses) {
             const J ap=h.a[0]>=0?tsp_math::atan2(k*(1+h)*tsp_math::sin((hi-lo)/2),
                 k*k*tsp_math::cos(hi/2)*tsp_math::cos(lo/2)+(1+h)*(1+h)*tsp_math::sin(hi/2)*tsp_math::sin(lo/2)):
                 tsp_math::atan2(k*(1-h)*tsp_math::sin((hi-lo)/2),
                 (1-h)*(1-h)*tsp_math::cos(hi/2)*tsp_math::cos(lo/2)+k*k*tsp_math::sin(hi/2)*tsp_math::sin(lo/2));
-            total-=sign_change*tsp_math::pow(R,3)*k*k*ap/2;
+            total-=tsp_math::pow(R,3)*k*k*ap;
         }
     }
 };
@@ -3802,7 +3874,7 @@ inline std::array<Real,20> elliptic_tensor(const Geometry&g,const Real&r1,const 
     if(radius<.03*static_cast<double>(r1)||radius>20){
         std::array<J,3>x;for(int i=0;i<3;++i)x[i]=J::variable(p[i],i);
         return tensor_derivatives(solid_harmonic_series(g,r1,x,radius<static_cast<double>(r1)));}
-    const EllipticKernel kernel(r1,p);J total=solid_angle(g)*(kernel.jm-kernel.jp)/2;
+    const EllipticKernel kernel(r1,p);J total=solid_angle(g)*kernel.poleHalfDiff;
     for(const auto&e:g.edges)kernel.AddEdge(total,e);return tensor_derivatives(total*kernel.inverseR);
 }
 
@@ -3988,319 +4060,4 @@ inline void TSP_MagneticVectorEstimate(int models,const double*f1,const double*f
     for(int i=0;i<n;++i){auto v=work_detail::coordinate(models,m,lat[i],lon[i],r[i]);bx[i]=v[1];by[i]=v[2];bz[i]=v[3];}
 }
 }
-#endif
-
-#ifndef TSP_PROGRESS_INCLUDED
-#define TSP_PROGRESS_INCLUDED
-#include <atomic>
-#include <chrono>
-#include <cstdio>
-#include <cstdlib>
-#include <mutex>
-#ifdef _WIN32
-#include <io.h>
-#else
-#include <unistd.h>
-#endif
-#ifdef TSP_MPI
-#include <mpi.h>
-#endif
-#include <cstdarg>
-#ifdef _OPENMP
-#include <omp.h>
-#endif
-namespace tsp_detail {
-inline void Stage(const char*label,const char*phase,const char*message) {
-    std::printf("%s | %s %s\n",label,phase,message);std::fflush(stdout);
-}
-struct ParameterReport {
-    const char*label;
-    ParameterReport(const char*name,int kind,int mode,int ranks):label(name) {
-        std::printf("\n%s +------------------------------------------------------------------\n%s | RUN PARAMETERS\n",label,label);
-        Line("Field / outputs","%s",kind==0?"Gravity | all 20 components":kind==1?"Magnetics | all 10 components":kind==2?"Gravity | Vz only":"Magnetics | vector only");
-        int threads=1;
-#ifdef _OPENMP
-        if(mode==1)threads=omp_get_max_threads();
-#endif
-        Line("Execution","%s | MPI ranks=%d | thread limit/rank=%d",mode==2?"MPI":mode==1?"OpenMP":"Serial",ranks,threads);
-    }
-    void Line(const char*key,const char*format,...) const {
-        std::printf("%s | %-18s : ",label,key);va_list args;va_start(args,format);std::vprintf(format,args);va_end(args);std::putchar('\n');
-    }
-    void Range(const char*key,const double*data,std::size_t count,std::size_t stride=1) const {
-        if(!count){Line(key,"n/a (empty)");return;}
-        double lo=data[0],hi=lo;
-        for(std::size_t k=1;k<count;++k){lo=std::min(lo,data[k*stride]);hi=std::max(hi,data[k*stride]);}
-        Line(key,"%.12g .. %.12g",lo,hi);
-    }
-    void End() const {
-        std::printf("%s +------------------------------------------------------------------\n",label);std::fflush(stdout);
-    }
-};
-
-#ifdef TSP_MPI
-inline void MPICheck(int error,const char*operation) {
-    if(error==MPI_SUCCESS)return;
-    char message[MPI_MAX_ERROR_STRING];int length=0;MPI_Error_string(error,message,&length);
-    throw std::runtime_error(std::string(operation)+": "+std::string(message,length));
-}
-inline std::pair<int,int> OwnedRange(int total,int rank,int ranks) {
-    const int base=total/ranks,extra=total%ranks,begin=rank*base+std::min(rank,extra);
-    return {begin,begin+base+(rank<extra)};
-}
-inline void RankSum(std::uint64_t*values,int count) {
-    int rank=0,ranks=1;MPI_Comm_rank(MPI_COMM_WORLD,&rank);MPI_Comm_size(MPI_COMM_WORLD,&ranks);
-    std::vector<int>counts(ranks,count),offsets(ranks);
-    for(int r=0;r<ranks;++r)offsets[r]=r*count;
-    std::vector<std::uint64_t>buffer(rank==0?std::size_t(count)*ranks:0);
-    MPICheck(MPI_Barrier(MPI_COMM_WORLD),"diagnostic barrier");
-    MPICheck(MPI_Gatherv(values,count,MPI_UINT64_T,rank==0?buffer.data():nullptr,counts.data(),offsets.data(),MPI_UINT64_T,0,MPI_COMM_WORLD),"diagnostic Gatherv");
-    if(rank==0)for(int k=0;k<count;++k){values[k]=0;for(int r=0;r<ranks;++r)values[k]+=buffer[r*count+k];}
-    MPICheck(MPI_Bcast(values,count,MPI_UINT64_T,0,MPI_COMM_WORLD),"diagnostic Bcast");
-}
-class IndexedGather {
-    int total_,local_,rank_=0,ranks_=1;
-    const char*label_;
-    std::vector<int>counts_,offsets_,order_;
-    std::vector<double>buffer_;
-  public:
-    IndexedGather(int total,int begin,int end,const char*label):total_(total),local_(end-begin),label_(label) {
-        MPI_Comm_rank(MPI_COMM_WORLD,&rank_);MPI_Comm_size(MPI_COMM_WORLD,&ranks_);
-        if(rank_==0)Stage(label_,"COMM","validating owned observation indices...");
-        counts_.resize(ranks_);offsets_.resize(ranks_);
-        MPICheck(MPI_Gather(&local_,1,MPI_INT,counts_.data(),1,MPI_INT,0,MPI_COMM_WORLD),"owned-count Gather");
-        int valid=total>=0;
-        if(rank_==0){std::int64_t count=0;
-            for(int r=0;r<ranks_;++r){if(count>std::numeric_limits<int>::max()||counts_[r]<0)valid=0;
-                offsets_[r]=count<=std::numeric_limits<int>::max()?int(count):0;count+=counts_[r];}
-            if(count!=total)valid=0;}
-        MPICheck(MPI_Bcast(&valid,1,MPI_INT,0,MPI_COMM_WORLD),"owned-count validity Bcast");
-        if(!valid)throw std::runtime_error("MPI ownership does not cover all observations");
-        std::vector<int>rows(local_);for(int k=0;k<local_;++k)rows[k]=begin+k;
-        if(rank_==0)order_.resize(total_);buffer_.resize(total_);
-        int dummy=0;
-        MPICheck(MPI_Gatherv(rows.empty()?&dummy:rows.data(),local_,MPI_INT,
-            rank_==0&&!order_.empty()?order_.data():&dummy,counts_.data(),offsets_.data(),MPI_INT,0,MPI_COMM_WORLD),"owned-index Gatherv");
-        if(rank_==0){std::vector<unsigned char>seen(total_,0);
-            for(int row:order_){if(row<0||row>=total_||seen[row]){valid=0;break;}seen[row]=1;}}
-        MPICheck(MPI_Bcast(&valid,1,MPI_INT,0,MPI_COMM_WORLD),"owned-index validity Bcast");
-        if(!valid)throw std::runtime_error("MPI ownership contains missing or duplicate indices");
-        if(rank_==0)Stage(label_,"COMM","ownership verified; indexed gather/broadcast ready");
-    }
-    void Collect(const std::vector<double>&local,double*global,int component,int fields) {
-        if(local.size()!=std::size_t(local_)||(rank_==0&&total_&&!global))throw std::runtime_error("invalid MPI gather dimensions");
-        if(rank_==0){std::printf("%s | GATHER component %d/%d BEGIN barrier/Gatherv/Bcast\n",label_,component,fields);std::fflush(stdout);}
-        const double start=MPI_Wtime();double dummy=0;
-        MPICheck(MPI_Barrier(MPI_COMM_WORLD),"field gather barrier");
-        MPICheck(MPI_Gatherv(local.empty()?&dummy:local.data(),local_,MPI_DOUBLE,
-            rank_==0&&!buffer_.empty()?buffer_.data():&dummy,counts_.data(),offsets_.data(),MPI_DOUBLE,0,MPI_COMM_WORLD),"owned-field Gatherv");
-        if(rank_==0)for(int k=0;k<total_;++k)global[order_[k]]=buffer_[k];
-        MPICheck(MPI_Bcast(total_?(rank_==0?global:buffer_.data()):&dummy,total_,MPI_DOUBLE,0,MPI_COMM_WORLD),"owned-field Bcast");
-        MPICheck(MPI_Barrier(MPI_COMM_WORLD),"field gather completion barrier");
-        if(rank_==0){std::printf("%s | GATHER component %d/%d COMPLETE elapsed_seconds=%.6f\n",label_,component,fields,MPI_Wtime()-start);std::fflush(stdout);}
-    }
-};
-#endif
-
-class Progress {
-    using Clock=std::chrono::steady_clock;
-    const char*label_;
-    std::uint64_t total_;
-    std::atomic<std::uint64_t>completed_{0};
-    std::mutex mutex_;
-    Clock::time_point started_=Clock::now(),displayed_=started_;
-    int rank_=0;
-    bool terminal_=false,distributed_=false;
-#ifdef TSP_MPI
-    int rounds_=0,tick_=0,interval_=1;
-    std::uint64_t global_=0;
-    std::vector<int>counts_,offsets_,gathered_;
-    void Sync() {
-        const int local=static_cast<int>(completed_.load(std::memory_order_relaxed));int global=0;
-        // Mirrors R-SCHA v2.0mpi/MPIParallel.h, which deliberately avoids
-        // MPI_Allreduce and uses barrier + Gatherv + root sum + Bcast instead.
-        MPICheck(MPI_Barrier(MPI_COMM_WORLD),"progress barrier");
-        MPICheck(MPI_Gatherv(&local,1,MPI_INT,rank_==0?gathered_.data():nullptr,
-            counts_.data(),offsets_.data(),MPI_INT,0,MPI_COMM_WORLD),"progress Gatherv");
-        if(rank_==0){long long sum=0;for(int v:gathered_)sum+=v;global=static_cast<int>(sum);}
-        MPICheck(MPI_Bcast(&global,1,MPI_INT,0,MPI_COMM_WORLD),"progress Bcast");
-        global_=static_cast<std::uint64_t>(global);
-    }
-#endif
-    static void Time(double seconds,char*text) {
-        const auto t=static_cast<unsigned long long>(seconds);
-        std::snprintf(text,32,"%02llu:%02llu:%02llu",t/3600,(t/60)%60,t%60);
-    }
-    void Print(Clock::time_point now,bool final=false,bool initial=false) {
-        if(rank_!=0)return;
-        if(!final&&!initial&&std::chrono::duration<double>(now-displayed_).count()<(terminal_?1:10))return;
-        std::uint64_t done=completed_.load(std::memory_order_relaxed);
-#ifdef TSP_MPI
-        if(distributed_)done=global_;
-#endif
-        if(!final&&!initial&&done==total_)return;
-        const double seconds=std::chrono::duration<double>(now-started_).count();
-        char elapsed[32],remaining[32]="--:--:--";Time(seconds,elapsed);
-        if(done&&(!final||done==total_))Time(std::ceil(seconds*(total_-done)/done),remaining);else if(!total_)Time(0,remaining);
-        const double percent=total_?(done<total_?std::min(99.9,100.*done/total_):100.):100.;const int filled=static_cast<int>(percent/5);
-        std::printf("%s%s [%.*s%.*s] %6.1f%% %llu/%llu elapsed %s ETA %s%s%s",
-            terminal_?"\r":"",label_,filled,"####################",20-filled,"--------------------",percent,
-            static_cast<unsigned long long>(done),static_cast<unsigned long long>(total_),elapsed,remaining,
-            final&&done<total_?" stopped":"",terminal_?"   ":"");
-        if(!terminal_||final)std::putchar('\n');std::fflush(stdout);displayed_=now;
-    }
-  public:
-    Progress(const char*label,int total,bool distributed=false):label_(label),total_(total),distributed_(distributed) {
-#ifdef TSP_MPI
-        if(distributed_){int ranks=1;MPI_Comm_rank(MPI_COMM_WORLD,&rank_);MPI_Comm_size(MPI_COMM_WORLD,&ranks);
-            rounds_=total/ranks+(total%ranks!=0);interval_=std::max(1,(rounds_-1)/25+1);
-            counts_.assign(std::size_t(ranks),1);offsets_.resize(std::size_t(ranks));
-            for(int i=0;i<ranks;++i)offsets_[std::size_t(i)]=i;
-            if(rank_==0)gathered_.resize(std::size_t(ranks));}
-#else
-        (void)distributed_;
-#endif
-        if(rank_==0) {
-#ifdef _WIN32
-            terminal_=_isatty(_fileno(stdout))!=0;
-#else
-            terminal_=::isatty(::fileno(stdout))!=0;
-#endif
-            if(std::getenv("SLURM_JOB_ID"))terminal_=false;
-            if(total_)Print(Clock::now(),false,true);
-        }
-    }
-    void Step(bool completed=true) {
-        if(completed)++completed_;
-#ifdef TSP_MPI
-        if(distributed_){++tick_;if(tick_%interval_==0||tick_==rounds_){Sync();Print(Clock::now());}return;}
-#endif
-        std::unique_lock<std::mutex>lock(mutex_,std::try_to_lock);if(lock.owns_lock())Print(Clock::now());
-    }
-    void Finish() {
-        std::lock_guard<std::mutex>lock(mutex_);
-#ifdef TSP_MPI
-        if(distributed_)Sync();
-#endif
-        Print(Clock::now(),true);
-        if(distributed_&&rank_==0)Stage(label_,"SYNC","all ranks completed observation rounds");
-    }
-};
-}
-#endif
-
-#ifndef TSP_WORKFLOW_INCLUDED
-#define TSP_WORKFLOW_INCLUDED
-#include <atomic>
-#include <cstdio>
-#include <exception>
-#include <mutex>
-namespace TSP { namespace work_detail {
-inline void ReportParameters(const Input&in,int kind,int mode,int ranks) {
-    const bool magnetic=kind==1||kind==3;
-    tsp_detail::ParameterReport report(magnetic?"TSP-M":"TSP-G",kind,mode,ranks);
-    report.Line("Method","Analytical TSP | no spatial quadrature");
-    report.Line("Input / output","%s -> %s",magnetic?"TFM.ForPar":"TFG.ForPar",magnetic?"Result_TFM.dat":"Result_TFG.dat");
-    report.Line("Source prisms","%d",in.models);
-    report.Line("Observations","%d",in.points);
-    report.Line("Length convention","consistent input units | no automatic rescaling");
-    report.Range("Inner radius R1",in.model[6].data(),in.models);
-    report.Range("Outer radius R2",in.model[7].data(),in.models);
-    if(magnetic) {
-        report.Line("Magnetization","source-centre NEU components");
-        for(int k=0;k<3;++k)report.Range(k==0?"M north":k==1?"M east":"M up",in.model[8+k].data(),in.models);
-    }else report.Range("Density",in.model[8].data(),in.models);
-    report.Range("Longitude (deg)",in.coordinates[0].data(),in.points);
-    report.Range("Latitude (deg)",in.coordinates[1].data(),in.points);
-    report.Range("Observer radius",in.coordinates[2].data(),in.points);
-    const Options options;
-    report.Line("Requested abs/rel","%.3e / %.3e",options.absolute_tolerance,options.relative_tolerance);
-    report.Line("Normalization","%s",magnetic?"no permeability factor applied":"G = 1; density included");
-    report.End();
-}
-
-template<bool MagneticField,bool Parallel> int run() {
-    try {
-        Input in(MagneticField?"TFM.ForPar":"TFG.ForPar",MagneticField);
-        constexpr int fields=MagneticField?10:20;
-        std::array<const double*,MagneticField?11:9>model;
-        for(std::size_t k=0;k<model.size();++k)model[k]=in.model[k].data();
-        std::array<std::vector<double>,fields>values;for(auto&v:values)v.resize(in.points);
-        std::exception_ptr failure;std::mutex lock;std::atomic<bool>failed{false};
-        ReportParameters(in,MagneticField?1:0,Parallel?1:0,1);
-        tsp_detail::Progress progress(MagneticField?"TSP-M":"TSP-G",in.points);
-#ifdef _OPENMP
-        #pragma omp parallel for if(Parallel) schedule(dynamic)
-#endif
-        for(int i=0;i<in.points;++i) {
-            if(failed.load())continue;
-            try {
-                const auto a=coordinate(in.models,model,in.coordinates[1][i],in.coordinates[0][i],in.coordinates[2][i]);
-                for(int k=0;k<fields;++k)values[k][i]=a[k];
-                progress.Step();
-            } catch(...) {std::lock_guard<std::mutex>guard(lock);if(!failure)failure=std::current_exception();failed.store(true);}
-        }
-        progress.Finish();
-        if(failure)std::rethrow_exception(failure);
-        std::array<const double*,fields>out;
-        if constexpr(MagneticField)for(int k=0;k<10;++k)out[k]=values[k].data();
-        else for(int k=0;k<20;++k)out[k]=values[GravityOrder[k]].data();
-        tsp_detail::Stage(MagneticField?"TSP-M":"TSP-G","WRITE","writing result file...");
-        write_result(MagneticField?"Result_TFM.dat":"Result_TFG.dat",in,out);
-        std::printf("%s | DONE observations=%d output=%s\n",MagneticField?"TSP-M":"TSP-G",in.points,MagneticField?"Result_TFM.dat":"Result_TFG.dat");
-        return 0;
-    } catch(const std::exception&e) {std::fprintf(stderr,"%s\n",e.what());return 1;}
-}
-}}
-
-#ifdef TSP_MPI
-#include <mpi.h>
-#include <cstdio>
-namespace TSP {namespace work_detail {
-template<int Kind> int run_mpi(int argc,char**argv) {
-    MPI_Init(&argc,&argv);int rank=0,ranks=1;MPI_Comm_rank(MPI_COMM_WORLD,&rank);MPI_Comm_size(MPI_COMM_WORLD,&ranks);
-    tsp_detail::MPICheck(MPI_Comm_set_errhandler(MPI_COMM_WORLD,MPI_ERRORS_RETURN),"MPI error handler");
-    try {
-        constexpr bool magnetic=Kind==1||Kind==3;constexpr int outputs=magnetic?10:20;
-        constexpr int fields=Kind==2?1:Kind==3?3:outputs;
-        Input input(magnetic?"TFM.ForPar":"TFG.ForPar",magnetic);const auto&c=input.coordinates;
-        std::array<const double*,magnetic?11:9>model;
-        for(std::size_t k=0;k<model.size();++k)model[k]=input.model[k].data();
-        const auto owned=tsp_detail::OwnedRange(input.points,rank,ranks);const int begin=owned.first,end=owned.second;
-        const int rounds=input.points/ranks+(input.points%ranks!=0);
-        std::array<std::vector<double>,fields>values;
-        for(auto&v:values)v.resize(end-begin);
-        constexpr std::uint32_t mask=Kind==2?15:Kind==3?1023:tsp_math::JET_FULL_MASK;tsp_math::JetScope scope(mask);
-        if(rank==0)ReportParameters(input,Kind,2,ranks);
-        tsp_detail::IndexedGather gather(input.points,begin,end,magnetic?"TSP-M":"TSP-G");
-        tsp_detail::Progress progress(magnetic?"TSP-M":"TSP-G",input.points,true);
-        for(int position=0;position<rounds;++position) {const int i=begin+position;
-            if(i<end){
-            const auto a=coordinate(input.models,model,c[1][i],c[0][i],c[2][i]);
-            for(int k=0;k<fields;++k)values[k][i-begin]=a[Kind==2?3:Kind==3?k+1:k];
-            }
-            progress.Step(i<end);
-        }
-        progress.Finish();
-        if(rank==0)tsp_detail::Stage(magnetic?"TSP-M":"TSP-G","GATHER","collecting output components...");
-        std::array<std::vector<double>,fields>gathered;
-        for(int k=0;k<fields;++k){if(rank==0)gathered[k].resize(input.points);
-            gather.Collect(values[k],rank==0?gathered[k].data():nullptr,k+1,fields);}
-        if(rank==0) {
-            std::array<const double*,outputs>output{};
-            if constexpr(Kind==3)for(int k=0;k<3;++k)output[k+1]=gathered[k].data();
-            else if constexpr(Kind==2)output[3]=gathered[0].data();
-            else if constexpr(magnetic)for(int k=0;k<10;++k)output[k]=gathered[k].data();
-            else for(int k=0;k<20;++k)output[k]=gathered[GravityOrder[k]].data();
-            tsp_detail::Stage(magnetic?"TSP-M":"TSP-G","WRITE","writing result file...");
-            write_result(magnetic?"Result_TFM.dat":"Result_TFG.dat",input,output);
-            std::printf("%s | DONE kind=%d ranks=%d observations=%d output=%s\n",magnetic?"TSP-M":"TSP-G",Kind,ranks,input.points,magnetic?"Result_TFM.dat":"Result_TFG.dat");
-        }
-    }catch(const std::exception&e){std::fprintf(stderr,"Rank %d: %s\n",rank,e.what());MPI_Abort(MPI_COMM_WORLD,1);return 1;}
-    if(rank==0)tsp_detail::Stage(Kind==1||Kind==3?"TSP-M":"TSP-G","FINALIZE","closing MPI...");
-    MPI_Finalize();
-    if(rank==0)tsp_detail::Stage(Kind==1||Kind==3?"TSP-M":"TSP-G","FINISHED","MPI closed; program exiting");return 0;
-}
-}}
-#endif
 #endif

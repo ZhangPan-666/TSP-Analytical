@@ -66,7 +66,7 @@ Magnetic dipoles(const Prism&prism,Vec p,Vec m,int order) {
     }
     for(int k=0;k<10;++k)out[k]+=err[k];return out;
 }
-template<std::size_t N> double error(const std::array<double,N>&a,const std::array<double,N>&b) {double d=0;for(int k=0;k<N;++k)d=std::max(d,std::abs(a[k]-b[k]));return d;}
+template<std::size_t N> double error(const std::array<double,N>&a,const std::array<double,N>&b) {double d=0;for(std::size_t k=0;k<N;++k)d=std::max(d,std::abs(a[k]-b[k]));return d;}
 std::ofstream csv;
 void exterior(const char*name,const Prism&p,Vec x,Method method=Method::Automatic,double tol=2e-8) {
     Options opt;opt.method=method;Diagnostics diag;
@@ -77,6 +77,24 @@ void exterior(const char*name,const Prism&p,Vec x,Method method=Method::Automati
     std::printf("%-24s method=%s max_error=%.3e reference_convergence=%.3e ms=%.2f\n",name,diag.method==Method::Elliptic?"elliptic":"surface",d,conv,ms);
     check(conv<tol/4,"independent volume reference did not converge");check(d<tol,"gravity component verification failed");
     for(int k=0;k<20;++k)csv<<name<<','<<k<<','<<x[0]<<','<<x[1]<<','<<x[2]<<','<<a[k]<<','<<c[k]<<','<<a[k]-c[k]<<','<<conv<<','<<ms<<','<<(diag.method==Method::Elliptic?"elliptic":"surface")<<"\n";
+}
+void pole_moments() {
+    using namespace TSP::detail;
+    const Real a=1-Real("1e-12"), t=1-a;
+    const Real area=t*(1+a)/2, volume=t*(1+a+a*a)/3;
+    for(const Real& r:{Real(".5"),1-t/2,Real(2)}) {
+        const EllipticKernel kernel(a,RV{0,0,r});
+        const auto v=tensor_derivatives(kernel.poleHalfDiff*kernel.inverseR);
+        const Real mass=r<=a?Real(0):r>1?volume:(r-a)*(r*r+r*a+a*a)/3;
+        const Real potential=mass/r+(r<=a?area:r>1?Real(0):(1-r)*(1+r)/2);
+        const Real zz=2*mass/(r*r*r)-(r>a&&r<=1?1:0);
+        const Real zzz=r<=a?Real(0):r>1?-6*volume/(r*r*r*r):2*a*a*a/(r*r*r*r);
+        auto verify=[&](int i,const Real& ref) {
+            check(tsp_native_math::abs(v[i]-ref)<=Real("1e-16")*(1+tsp_native_math::abs(ref)),
+                  "thin-shell pole moment");
+        };
+        verify(0,potential);verify(3,-mass/(r*r));verify(9,zz);verify(19,zzz);
+    }
 }
 void ell_functions() {
     using namespace tsp_math;
@@ -90,6 +108,15 @@ void ell_functions() {
     const auto f=detail::EvaluateElliptic(u,m,n);check(std::abs(static_cast<double>(f.P.a[1])-1)<1e-15,"zero amplitude jet");
     std::puts("elliptic branch and coalescent parameter identities: PASS");
 }
+void magnetic_report(const char* frame,const Magnetic& value,const Magnetic& reference) {
+    auto maximum=[&](int first,int end) {
+        double d=0;
+        for(int i=first;i<end;++i)d=std::max(d,std::abs(value[i]-reference[i]));
+        return d;
+    };
+    std::printf("magnetic %s max absolute differences: scalar=%.9e vector=%.9e gradient=%.9e\n",
+                frame,maximum(0,1),maximum(1,4),maximum(4,10));
+}
 void public_api() {
     auto p=generic();double f1=90-.5*180/PI,f2=90-.63*180/PI,f3=90-1.05*180/PI,l1=0,l2=.85*180/PI,l3=.39*180/PI,r1=1,r2=2,rho=2;
     double lat=61,lon=-25,r=3.4;Gravity got{};
@@ -101,6 +128,7 @@ void public_api() {
     Magnetic local{};local[0]=independent[0];for(int i=0;i<3;++i)for(int k=0;k<3;++k)local[i+1]+=axes[i][k]*independent[k+1];
     int ij[6][2]={{0,0},{0,1},{1,1},{2,0},{2,1},{2,2}};double H[3][3]={{independent[4],independent[5],independent[7]},{independent[5],independent[6],independent[8]},{independent[7],independent[8],independent[9]}};
     for(int a=0;a<6;++a)for(int i=0;i<3;++i)for(int j=0;j<3;++j)local[a+4]+=axes[ij[a][0]][i]*axes[ij[a][1]][j]*H[i][j];
+    magnetic_report("local",magnetic,local);
     check(error(magnetic,local)<1e-8,"public NEU magnetic interface");
     double vz,bx,by,bz;TSP_VzEstimate(1,&f1,&f2,&f3,&l1,&l2,&l3,&r1,&r2,&rho,1,&lat,&lon,&r,&vz);
     TSP_MagneticVectorEstimate(1,&f1,&f2,&f3,&l1,&l2,&l3,&r1,&r2,&mx,&my,&mz,1,&lat,&lon,&r,&bx,&by,&bz);
@@ -143,7 +171,7 @@ int main() {
     std::setvbuf(stdout,nullptr,_IONBF,0);
     try {
         csv.open("verification_components.csv");csv<<std::setprecision(17)<<"case,component,x,y,z,computed,volume_reference,residual,reference_convergence,runtime_ms,method\n";
-        local_precision();ell_functions();auto p=generic();
+        local_precision();pole_moments();ell_functions();auto p=generic();
         exterior("generic exterior",p,{.29,-.27,3.1},Method::Elliptic);
         exterior("inner cavity",p,{.25,-.1,.3},Method::Elliptic);
         exterior("radial shell exterior",p,{0,0,1.3},Method::Elliptic);
@@ -163,7 +191,8 @@ int main() {
         auto north=GravityCartesian(octant,{0,0,3}),south=GravityCartesian(octant,{0,0,-3});
         check(std::abs(north[0]-1.5270566268062245)<2e-11&&std::abs(south[0]-.9164043259858369)<2e-11,"elementary axial benchmarks");
         const Vec M{.3,-.2,.7},obs{.29,-.27,3.1};auto magnetic=MagneticCartesian(p,obs,M);auto direct=dipoles(p,obs,M,36);
-        std::printf("magnetic direct dipole error: %.3e\n",error(magnetic,direct));check(error(magnetic,direct)<1e-8,"independent magnetic dipoles");
+        magnetic_report("Cartesian",magnetic,direct);
+        check(error(magnetic,direct)<1e-8,"independent magnetic dipoles");
         std::mt19937_64 rng(20261022);std::uniform_real_distribution<double>u(-1,1);
         for(int i=0;i<6;++i){Vec q{u(rng),u(rng),u(rng)};q=detail::scale(detail::unit(q),3+i*.2);std::string name="random "+std::to_string(i);exterior(name.c_str(),p,q);}
         public_api();internal_and_errors();csv.close();std::puts("ALL TSP TESTS PASSED (seed 20261022)");return 0;

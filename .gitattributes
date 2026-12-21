@@ -1,3 +1,10 @@
 * text=auto
+CMakeLists.txt text eol=lf
+*.csv text eol=lf
 *.ForPar binary
 *.pdf binary
+*.pbs text eol=lf
+Makefile text eol=lf
+*.py text eol=lf
+*.lean text eol=lf
+*.toml text eol=lf

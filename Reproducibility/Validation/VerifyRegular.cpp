@@ -19,7 +19,7 @@ int main() {
                     const J z=s-R;return (z.a[0]>=0?1:-1)*(tsp_math::pow(z,3)/3+R*z*z/2);
                 };
                 const J jp=pole(Real(1))-pole(a),jm=R*(1-a*a)/2+(1-a*a*a)/3;
-                J primitive=TSP::detail::RegularEdge(a,phi,h,k,R);
+                J primitive=TSP::detail::RegularEdge(a,phi,J(0),h,k,R);
                 const int signs=(R.a[0]<=1?1:-1)-(R.a[0]<=a?1:-1);
                 if(signs) {
                     const J half=phi/2;
